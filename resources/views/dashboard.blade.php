@@ -5,6 +5,17 @@
         .card-header {
             background-color: var(--branco);
         }
+        /* Seta de "abre/fecha" nos cards recolhíveis */
+        .card-seta {
+            margin-left: auto;
+            font-size: .8rem;
+            opacity: .7;
+            transition: transform .2s ease;
+            user-select: none;
+        }
+        .card-header[aria-expanded="true"] .card-seta {
+            transform: rotate(180deg);
+        }
         .consulta-card {
             border-radius: 12px;
             border-left: 6px solid #28a745;
@@ -137,11 +148,13 @@
 
         {{-- Contas de usuário --}}
         <div class="card shadow my-3">
-            <div class="card-header"
+            <div class="card-header d-flex align-items-center"
                 data-bs-toggle="collapse"
                 data-bs-target="#collapseUsuarios"
+                aria-expanded="false"
                 style="cursor: pointer">
-                Controle de Contas de Usuário
+                <span>Controle de Contas de Usuário</span>
+                <span class="card-seta">▾</span>
             </div>
             <div id="collapseUsuarios" class="collapse">
                 <div class="card-body p-3 row">
@@ -280,11 +293,13 @@
 
         {{-- Serviços --}}
         <div class="card shadow my-3">
-            <div class="card-header"
+            <div class="card-header d-flex align-items-center"
                 data-bs-toggle="collapse"
                 data-bs-target="#collapseServicos"
+                aria-expanded="false"
                 style="cursor: pointer">
-                Serviços
+                <span>Serviços</span>
+                <span class="card-seta">▾</span>
             </div>
             <div id="collapseServicos" class="collapse">
                 <div class="card-body p-3 row">
@@ -387,11 +402,15 @@
         {{-- Avisos --}}
         <div class="card shadow my-3">
             <div class="card-header d-flex justify-content-between align-items-center"
-                 data-bs-toggle="collapse" data-bs-target="#collapseAvisos" style="cursor:pointer">
+                 data-bs-toggle="collapse" data-bs-target="#collapseAvisos"
+                 aria-expanded="{{ $avisos->isNotEmpty() ? 'true' : 'false' }}" style="cursor:pointer">
                 <span>Avisos</span>
-                @if($avisos->isNotEmpty())
-                    <span class="badge bg-warning text-dark">{{ $avisos->count() }}</span>
-                @endif
+                <span class="d-flex align-items-center gap-2">
+                    @if($avisos->isNotEmpty())
+                        <span class="badge bg-warning text-dark">{{ $avisos->count() }}</span>
+                    @endif
+                    <span class="card-seta">▾</span>
+                </span>
             </div>
             <div id="collapseAvisos" class="collapse {{ $avisos->isNotEmpty() ? 'show' : '' }}">
                 <div class="card-body p-3" id="avisos-lista">
@@ -444,9 +463,13 @@
         {{-- Ordens de Pagamento (Mercado Pago) --}}
         <div class="card shadow my-3">
             <div class="card-header d-flex justify-content-between align-items-center"
-                 data-bs-toggle="collapse" data-bs-target="#collapseOrdens" style="cursor:pointer">
+                 data-bs-toggle="collapse" data-bs-target="#collapseOrdens"
+                 aria-expanded="true" style="cursor:pointer">
                 <span>Ordens de Pagamento</span>
-                <button class="btn btn-sm btn-outline-light" data-bs-toggle="modal" data-bs-target="#modal-add-ordem" style="background-color: var(--marrom)" onclick="event.stopPropagation();">Nova ordem</button>
+                <span class="d-flex align-items-center gap-2">
+                    <button class="btn btn-sm btn-outline-light" data-bs-toggle="modal" data-bs-target="#modal-add-ordem" style="background-color: var(--marrom)" onclick="event.stopPropagation();">Nova ordem</button>
+                    <span class="card-seta">▾</span>
+                </span>
             </div>
             <div id="collapseOrdens" class="collapse show">
                 <div class="card-body p-3">
@@ -2180,4 +2203,48 @@
         }
     </script>
     @endif
+
+    {{-- Cards recolhíveis: mantém abertos/fechados após reload via ?abrir=id1,id2 na URL.
+         A URL é atualizada com replaceState (sem recarregar); sem o parâmetro, valem os
+         defaults do servidor (ex.: Avisos/Ordens abrem sozinhos). --}}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const param = new URLSearchParams(location.search).get('abrir');
+
+            // Fonte de verdade: a URL quando o parâmetro existe; senão o DOM atual.
+            let abertos;
+            if (param !== null) {
+                abertos = new Set(param === '' ? [] : param.split(',').filter(Boolean));
+                document.querySelectorAll('.collapse[id]').forEach(function (el) {
+                    const trigger = document.querySelector('[data-bs-target="#' + el.id + '"]');
+                    if (!trigger) return;
+                    const abrir = abertos.has(el.id);
+                    el.classList.toggle('show', abrir);
+                    trigger.setAttribute('aria-expanded', abrir ? 'true' : 'false');
+                    trigger.classList.toggle('collapsed', !abrir);
+                });
+            } else {
+                abertos = new Set([...document.querySelectorAll('.collapse[id].show')].map(el => el.id));
+            }
+
+            function sincronizarUrl() {
+                const q = new URLSearchParams(location.search);
+                const lista = [...abertos].filter(id => document.getElementById(id));
+                if (lista.length) q.set('abrir', lista.join(',')); else q.delete('abrir');
+                const qs = q.toString();
+                history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+            }
+
+            document.addEventListener('show.bs.collapse', e => {
+                if (!e.target.id) return;
+                abertos.add(e.target.id);
+                sincronizarUrl();
+            });
+            document.addEventListener('hide.bs.collapse', e => {
+                if (!e.target.id) return;
+                abertos.delete(e.target.id);
+                sincronizarUrl();
+            });
+        });
+    </script>
 @endsection

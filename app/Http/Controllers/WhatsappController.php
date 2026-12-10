@@ -279,6 +279,43 @@ class WhatsappController extends Controller
         // ao criar o Aviso 'reagendamento_solicitado' acima (evita duplicar aqui).
     }
 
+    // ── Parâmetros de template ───────────────────────────────────────────────
+
+    // Limite de cada parâmetro de texto nos templates criados a partir da Utility
+    // Template Library da Meta (confirmacao_agendamento, confirmacao_reagendamento).
+    // Diferente dos templates personalizados, a Meta valida tipo e tamanho NO ENVIO:
+    // acima disso responde "(#100) Invalid parameter" e a mensagem não sai —
+    // "parameter '...' exceeds the length limit of 30 characters for text typed param".
+    public const PARAM_TEXTO_MAX = 30;
+
+    // Adapta um texto para esse limite: uma linha só (sem quebra, tabulação ou
+    // espaços repetidos) e, se ainda assim for longo, cortado com reticências.
+    // Só use em templates de biblioteca — cortar um parâmetro de um template
+    // personalizado (ex.: um link de pagamento) descarta informação à toa.
+    public static function paramLimitado(string $valor, int $max = self::PARAM_TEXTO_MAX): string
+    {
+        $valor = trim((string) preg_replace(
+            '/\s+/u',
+            ' ',
+            str_replace(["\r\n", "\r", "\n", "\t", "\u{00A0}", "\u{202F}"], ' ', $valor)
+        ));
+
+        if (mb_strlen($valor) <= $max) {
+            return $valor;
+        }
+
+        $corte  = mb_substr($valor, 0, $max - 1);
+        $espaco = mb_strrpos($corte, ' ');
+
+        // Se o corte cair num começo de palavra, recua para o espaço anterior;
+        // assim o nome não termina por um pedaço curto da última palavra.
+        if ($espaco !== false && mb_strlen($corte) - $espaco <= max(1, intdiv($max, 4))) {
+            $corte = mb_substr($corte, 0, $espaco);
+        }
+
+        return rtrim($corte) . '…';
+    }
+
     // ── Envio de mensagens ────────────────────────────────────────────────────
 
     // Encaminha um envio ao gateway central (evtu.com.br). Retorna o mesmo

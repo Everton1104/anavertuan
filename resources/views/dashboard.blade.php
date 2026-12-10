@@ -1076,7 +1076,7 @@
 
         function confirmarConsulta(id) {
             axios.post(`/agenda/${id}/confirmar`)
-                .then(() => {
+                .then((res) => {
                     const card = document.querySelector(`.consulta-card[data-consulta-id="${id}"]`);
                     if (card) {
                         card.classList.remove('consulta-pendente');
@@ -1086,6 +1086,8 @@
                     if (consultaMap[id]) {
                         consultaMap[id].confirmado = true;
                     }
+                    // A consulta foi confirmada; só o aviso ao cliente é que não saiu.
+                    if (res.data.whatsapp_erro) alert(res.data.whatsapp_erro);
                 })
                 .catch(() => alert('Erro ao confirmar consulta'));
         }

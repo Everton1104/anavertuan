@@ -13,6 +13,7 @@ use App\Models\ServicosModel;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 
 class AgendaController extends Controller
 {
@@ -451,9 +452,14 @@ class AgendaController extends Controller
             $agendamento->lembretes()->delete();
         }
 
+        $erroWhatsapp = null;
         if ($isStaff) {
             $agendamento->load(['user', 'servico']);
-            $this->notificarWhatsApp($agendamento, $isEdicao);
+            $erroWhatsapp = $this->erroEnvioWhatsapp(
+                $this->notificarWhatsApp($agendamento, $isEdicao),
+                $agendamento,
+                $isEdicao ? 'reagendamento pela equipe' : 'agendamento pela equipe',
+            );
         } elseif ($isEdicao && $dataAntiga) {
             Aviso::create([
                 'tipo'        => 'reagendamento',
@@ -465,26 +471,100 @@ class AgendaController extends Controller
             ]);
         }
 
+        // O agendamento já foi salvo; a falha abaixo é só do aviso por WhatsApp.
+        // Avisa a equipe na hora — engolindo o erro, ninguém percebe por semanas.
+        if ($erroWhatsapp !== null) {
+            return redirect()->back()->with('msgErro',
+                "Agendamento salvo, mas o cliente NÃO recebeu a confirmação por WhatsApp ({$erroWhatsapp}). Avise-o manualmente.");
+        }
+
         return redirect()->back()->with('msg', 'Agendamento salvo com sucesso');
     }
 
-    private function notificarWhatsApp(AgendamentoModel $agendamento, bool $isEdicao): void
+    // Envia ao cliente a confirmação do agendamento (novo) ou o aviso de
+    // reagendamento (edição feita pela equipe). Retorna null quando não havia o que
+    // enviar (cliente sem WhatsApp / WhatsApp não configurado) ou o resultado de
+    // WhatsappController::enviarModelo() — com 'erro' quando o envio foi recusado.
+    private function notificarWhatsApp(AgendamentoModel $agendamento, bool $isEdicao): ?array
     {
         $user    = $agendamento->user;
         $phoneId = env('PHONE_NUMBER_ID');
 
-        if (!$user || !$user->whatsapp || !$phoneId) return;
+        if (!$user || !$user->whatsapp || !$phoneId) return null;
 
-        $nome    = ucfirst($user->name);
-        $data    = Carbon::parse($agendamento->data_inicio)
-                       ->locale('pt_BR')
-                       ->translatedFormat('d \d\e F \d\e Y');
-        $hora    = Carbon::parse($agendamento->data_inicio)->format('H:i');
+        return WhatsappController::enviarModelo(
+            $phoneId,
+            $user->whatsapp,
+            $isEdicao ? 'confirmacao_reagendamento' : 'confirmacao_agendamento',
+            self::parametrosConfirmacao($agendamento, $isEdicao),
+        );
+    }
+
+    // Resultado de enviarModelo() → mensagem de erro, ou null se foi enviado (ou
+    // não havia o que enviar). Registra a falha no log, que antes passava em silêncio.
+    private function erroEnvioWhatsapp(?array $resultado, AgendamentoModel $agendamento, string $contexto): ?string
+    {
+        if ($resultado === null || !isset($resultado['erro'])) {
+            return null;
+        }
+
+        $erro = (string) ($resultado['msg'] ?? 'Erro desconhecido');
+
+        // Sem dados do cliente: pelo id do agendamento dá para chegar nele.
+        Log::channel('single')->error('[AGENDA-WA] confirmação por WhatsApp não enviada', [
+            'agendamento_id' => $agendamento->id,
+            'contexto'        => $contexto,
+            'erro'            => $erro,
+        ]);
+
+        return $erro;
+    }
+
+    // Parâmetros (type/text) dos dois templates de confirmação, prontos para o envio.
+    //
+    // ATENÇÃO: ambos vêm da Utility Template Library da Meta, então cada parâmetro de
+    // texto é limitado a 30 caracteres NO ENVIO — um a mais e a Meta recusa a mensagem
+    // inteira com "(#100) Invalid parameter" (ver WhatsappController::PARAM_TEXTO_MAX).
+    public static function parametrosConfirmacao(AgendamentoModel $agendamento, bool $isEdicao): array
+    {
+        $limite = fn (string $valor) => WhatsappController::paramLimitado($valor);
+        $param  = fn (string $valor) => ['type' => 'text', 'text' => $valor];
+
+        $nome = ucfirst($agendamento->user->name ?? 'você');
+        $data = Carbon::parse($agendamento->data_inicio)->locale('pt_BR');
+        $hora = Carbon::parse($agendamento->data_inicio)->format('H:i');
+
+        if ($isEdicao) {
+            // confirmacao_reagendamento: nome, nome_comercial, data, hora
+            return [
+                $param($limite($nome)),
+                $param($limite(env('WHATSAPP_NOME_COMERCIAL', config('app.name')))),
+                $param($limite($data->translatedFormat('d \d\e F \d\e Y'))),
+                $param($limite($hora)),
+            ];
+        }
+
+        // confirmacao_agendamento: nome, data+hora, servico, numero de confirmacao.
+        // Data e hora ocupam UM parâmetro, então o mês vai abreviado para caber o ano
+        // todo ("15 de dez de 2026 às 14:00" = 26). Por extenso, fev/set/nov/dez dão
+        // 31–32 caracteres e a Meta recusava todas as confirmações do mês.
+        $dataHora = $data->translatedFormat('d \d\e M \d\e Y') . ' às ' . $hora;
+
+        return [
+            $param($limite($nome)),
+            $param($limite($dataHora)),
+            $param(self::servicoParamTemplate(self::nomeServicoComPacote($agendamento))),
+            $param($limite((string) $agendamento->id)),
+        ];
+    }
+
+    // Nome do serviço como mostrado ao cliente. Pacote descontado: mostra o saldo
+    // restante "Serviço X (2/5)". Especial que descontou de outro serviço mostra o
+    // nome do serviço descontado. Cortesia (sem desconto) mantém o nome original.
+    private static function nomeServicoComPacote(AgendamentoModel $agendamento): string
+    {
         $servico = $agendamento->servico->descricao ?? '';
 
-        // Pacote descontado: mostra o saldo restante "Serviço X (2/5)". Especial que
-        // descontou de outro serviço mostra o nome do serviço descontado. Cortesia
-        // (sem desconto) mantém o nome original sem contador.
         $credito = $agendamento->creditoServico;
         if ($credito) {
             if ($credito->servico_id != $agendamento->servico_id) {
@@ -497,23 +577,25 @@ class AgendaController extends Controller
             }
         }
 
-        if ($isEdicao) {
-            // confirmacao_reagendamento: nome, nome_comercial, data, hora
-            WhatsappController::enviarModelo($phoneId, $user->whatsapp, 'confirmacao_reagendamento', [
-                ['type' => 'text', 'text' => $nome],
-                ['type' => 'text', 'text' => env('WHATSAPP_NOME_COMERCIAL', config('app.name'))],
-                ['type' => 'text', 'text' => $data],
-                ['type' => 'text', 'text' => $hora],
-            ]);
-        } else {
-            // confirmacao_agendamento: nome, data+hora, servico, numero de confirmacao
-            WhatsappController::enviarModelo($phoneId, $user->whatsapp, 'confirmacao_agendamento', [
-                ['type' => 'text', 'text' => $nome],
-                ['type' => 'text', 'text' => $data . ' às ' . $hora],
-                ['type' => 'text', 'text' => $servico],
-                ['type' => 'text', 'text' => (string) $agendamento->id],
-            ]);
+        return $servico;
+    }
+
+    // Nome do serviço dentro do limite de parâmetro do template. Do mais fiel para o
+    // mais compacto, devolve a primeira forma que cabe; corta o nome só em último caso.
+    private static function servicoParamTemplate(string $servico): string
+    {
+        $max = WhatsappController::PARAM_TEXTO_MAX;
+
+        $compacta  = fn (string $s) => trim((string) preg_replace('/\s+de\s+/u', ' ', $s));
+        $semSufixo = fn (string $s) => trim((string) preg_replace('/\s*\([^()]*\)$/u', '', $s));
+
+        foreach ([$servico, $compacta($servico), $semSufixo($servico), $compacta($semSufixo($servico))] as $forma) {
+            if ($forma !== '' && mb_strlen($forma) <= $max) {
+                return $forma;
+            }
         }
+
+        return WhatsappController::paramLimitado($servico);
     }
 
     // Reenvia manualmente (pela equipe) o lembrete com os botões confirmar/reagendar.
@@ -627,9 +709,21 @@ class AgendaController extends Controller
         }
         $agendamento->save();
 
-        $this->notificarWhatsApp($agendamento, false);
+        $erroWhatsapp = $this->erroEnvioWhatsapp(
+            $this->notificarWhatsApp($agendamento, false),
+            $agendamento,
+            'confirmação manual pela equipe',
+        );
 
-        return response()->json(['ok' => true, 'confirmado_em' => $agendamento->confirmado_em->format('d/m H:i')]);
+        $resposta = ['ok' => true, 'confirmado_em' => $agendamento->confirmado_em->format('d/m H:i')];
+
+        // Continua sendo 200: a confirmação em si foi registrada. O aviso à equipe
+        // fica para o front (o erro de WhatsApp não pode parecer falha ao confirmar).
+        if ($erroWhatsapp !== null) {
+            $resposta['whatsapp_erro'] = "Consulta confirmada, mas o cliente NÃO recebeu a confirmação por WhatsApp ({$erroWhatsapp}).";
+        }
+
+        return response()->json($resposta);
     }
 
     public function edit($id)
